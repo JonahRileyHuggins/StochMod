@@ -12,6 +12,7 @@ from typing import Any
 CODEGEN_VERSION = "2"
 STOICH_LAYOUT_VERSION = "1"
 COMPARTMENT_NORMALIZATION_VERSION = "1"
+COMPILE_OPT_VERSION = "1"
 
 
 def default_cache_root() -> Path:
@@ -27,6 +28,7 @@ def cache_key(sbml_bytes: bytes) -> str:
         + CODEGEN_VERSION.encode()
         + STOICH_LAYOUT_VERSION.encode()
         + COMPARTMENT_NORMALIZATION_VERSION.encode()
+        + COMPILE_OPT_VERSION.encode()
     )
     return hashlib.sha256(payload).hexdigest()
 

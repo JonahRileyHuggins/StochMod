@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import numpy as np
@@ -13,7 +14,7 @@ from stochmod.cache import (
 )
 from stochmod.codegen import write_generated_sources
 from stochmod.compartment_normalizer import normalize_model_propensities
-from stochmod.compiler import compile_model_library
+from stochmod.compiler import compile_model_library, resolve_compile_opt_flag
 from stochmod.sbml_parser import parse_sbml
 
 
@@ -35,7 +36,14 @@ def build_model(sbml_path: str | Path, cache_root: Path | None = None) -> Path:
     np.save(cache_dir / "compartment_sizes.npy", spec.compartment_sizes)
 
     write_generated_sources(cache_dir, spec)
-    compile_model_library(cache_dir)
+    n_reactions = len(spec.reaction_ids)
+    source_size = (cache_dir / "generated_model.c").stat().st_size
+    compile_opt = resolve_compile_opt_flag(
+        n_reactions,
+        source_size,
+        is_msvc=(os.name == "nt"),
+    )
+    compile_model_library(cache_dir, n_reactions=n_reactions)
 
     manifest = {
         "sbml_path": str(sbml_path.resolve()),
@@ -49,6 +57,8 @@ def build_model(sbml_path: str | Path, cache_root: Path | None = None) -> Path:
         "n_compartments": len(spec.compartment_ids),
         "symbol_map": spec.symbol_map,
         "propensity_exprs": spec.propensity_exprs,
+        "compile_opt": compile_opt,
+        "generated_source_bytes": source_size,
     }
     write_manifest(cache_dir, manifest)
     return cache_dir
