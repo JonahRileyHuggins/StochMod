@@ -7,6 +7,7 @@ from pathlib import Path
 import numpy as np
 
 from stochmod.cache import read_manifest
+from stochmod.log import configure_logging
 from stochmod.model_builder import build_model, load_arrays
 
 try:
@@ -20,10 +21,17 @@ except ImportError as exc:  # pragma: no cover - extension built at install time
 class StochasticModule:
     """Constrained tau-leap simulator for SBML models."""
 
-    def __init__(self, sbml_path: str | Path, cache_dir: str | Path | None = None) -> None:
+    def __init__(
+        self,
+        sbml_path: str | Path,
+        cache_dir: str | Path | None = None,
+        *,
+        verbose: bool | None = None,
+    ) -> None:
+        configure_logging(verbose=verbose)
         sbml_path = Path(sbml_path)
         cache_root = Path(cache_dir) if cache_dir is not None else None
-        built_dir = build_model(sbml_path, cache_root=cache_root)
+        built_dir = build_model(sbml_path, cache_root=cache_root, verbose=verbose)
 
         self._cache_dir = built_dir
         manifest = read_manifest(built_dir)

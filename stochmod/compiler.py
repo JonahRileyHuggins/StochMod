@@ -2,20 +2,28 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import logging
 import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
-logger = logging.getLogger(__name__)
+from stochmod.codegen import CHUNK_MARKER, SHARD_BLOCK_CLOSE, SHARD_BLOCK_OPEN
+from stochmod.log import get_logger, timed_phase
+
+logger = get_logger("compiler")
 
 # BNGsim-inspired thresholds: flat generated C compiles superlinearly at -O1/-O2.
 BIG_SOURCE_BYTES = 1_000_000
 HUGE_SOURCE_BYTES = 8_000_000
 MEDIUM_REACTION_THRESHOLD = 500
 LARGE_REACTION_THRESHOLD = 2000
+DEFAULT_SHARD_UNIT_BLOCKS = 8
+DEFAULT_COMPILE_JOBS = max(1, min(os.cpu_count() or 1, 8))
+
 
 class CompileError(RuntimeError):
     pass
@@ -26,12 +34,12 @@ def resolve_compile_opt_flag(
     source_size: int,
     *,
     is_msvc: bool = False,
+    chunked: bool = False,
 ) -> str:
     """Pick compiler optimization based on model size.
 
-    Mirrors BNGsim's size tiers (see bngsim._codegen._resolve_opt_flag) but caps
-    at -O2 — never -O3. Reaction-count thresholds provide an early downgrade for
-    models like SPARCED (~3k reactions) before source bytes are written.
+    Chunked sources compile at -O2 regardless of size — chunking removes the
+    flat giant-function compile cliff that the size tiers target.
 
     Override with STOCHMOD_COMPILE_OPT: 0-2, or "high"/"medium"/"low"/"none".
     """
@@ -58,6 +66,8 @@ def resolve_compile_opt_flag(
             override,
         )
 
+    if chunked:
+        return high
     if source_size > HUGE_SOURCE_BYTES or n_reactions >= LARGE_REACTION_THRESHOLD:
         return low
     if source_size > BIG_SOURCE_BYTES or n_reactions >= MEDIUM_REACTION_THRESHOLD:
@@ -65,11 +75,32 @@ def resolve_compile_opt_flag(
     return high
 
 
+def _resolve_compile_jobs(n_units: int) -> int:
+    raw = os.environ.get("STOCHMOD_COMPILE_JOBS", "").strip()
+    if raw:
+        try:
+            jobs = int(raw)
+        except ValueError:
+            logger.warning(
+                "Ignoring invalid STOCHMOD_COMPILE_JOBS=%r; using default %d",
+                raw,
+                DEFAULT_COMPILE_JOBS,
+            )
+            jobs = DEFAULT_COMPILE_JOBS
+    else:
+        jobs = DEFAULT_COMPILE_JOBS
+    return max(1, min(jobs, max(1, n_units)))
+
+
 def _find_unix_compiler() -> list[str]:
     for candidate in ("cc", "gcc", "clang"):
         if shutil.which(candidate):
             return [candidate]
     raise CompileError("No C compiler found (need cc, gcc, or clang)")
+
+
+def _compiler_name(compiler: list[str]) -> str:
+    return Path(compiler[0]).stem.lower()
 
 
 def _find_vcvars64() -> Path:
@@ -107,6 +138,125 @@ def _find_vcvars64() -> Path:
     return vcvars
 
 
+def split_sharded_source(c_source: str) -> tuple[str, list[str]] | None:
+    """Split a chunked source into driver + shard translation units."""
+    lines = c_source.split("\n")
+    try:
+        first = lines.index(SHARD_BLOCK_OPEN)
+    except ValueError:
+        return None
+
+    preamble = "\n".join(lines[:first])
+    driver_lines = list(lines[:first])
+    blocks: list[list[str]] = []
+    current: list[str] | None = None
+
+    for line in lines[first:]:
+        if line == SHARD_BLOCK_OPEN:
+            current = []
+            continue
+        if line == SHARD_BLOCK_CLOSE:
+            if current is not None:
+                blocks.append(current)
+                current = None
+            continue
+        if current is not None:
+            current.append(line)
+        else:
+            driver_lines.append(line)
+
+    if not blocks:
+        return None
+
+    driver_src = "\n".join(driver_lines)
+    units: list[str] = []
+    for start in range(0, len(blocks), DEFAULT_SHARD_UNIT_BLOCKS):
+        group = blocks[start : start + DEFAULT_SHARD_UNIT_BLOCKS]
+        body = "\n".join("\n".join(block) for block in group)
+        units.append(f"{preamble}\n\n{body}\n")
+    return driver_src, units
+
+
+def _compile_one_object(
+    compiler: list[str],
+    opt_flag: str,
+    work_dir: Path,
+    c_name: str,
+    o_name: str,
+) -> None:
+    cmd = [*compiler, opt_flag, "-fPIC", "-c", "-o", o_name, c_name]
+    logger.debug("Compiling object: %s", " ".join(cmd))
+    result = subprocess.run(cmd, cwd=work_dir, capture_output=True, text=True)
+    if result.returncode != 0:
+        raise CompileError(
+            f"Shard compilation failed ({c_name}):\n{result.stderr or result.stdout}"
+        )
+
+
+def _compile_sharded_unix(
+    cache_dir: Path,
+    c_source: str,
+    out: Path,
+    opt_flag: str,
+    compiler: list[str],
+) -> None:
+    split = split_sharded_source(c_source)
+    if split is None:
+        raise CompileError("Expected chunked source for sharded compilation")
+
+    driver_src, units = split
+    jobs = _resolve_compile_jobs(len(units))
+    logger.info(
+        "Sharded compile: %d unit(s), %d parallel job(s), opt=%s",
+        len(units),
+        jobs,
+        opt_flag,
+    )
+
+    work_dir = Path(tempfile.mkdtemp(prefix="stochmod_shard_", dir=cache_dir))
+    try:
+        names: list[tuple[str, str]] = []
+        (work_dir / "driver.c").write_text(driver_src, encoding="utf-8")
+        names.append(("driver.c", "driver.o"))
+        for index, unit_src in enumerate(units):
+            c_name = f"unit_{index:04d}.c"
+            o_name = f"unit_{index:04d}.o"
+            (work_dir / c_name).write_text(unit_src, encoding="utf-8")
+            names.append((c_name, o_name))
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as executor:
+            futures = [
+                executor.submit(
+                    _compile_one_object,
+                    compiler,
+                    opt_flag,
+                    work_dir,
+                    c_name,
+                    o_name,
+                )
+                for c_name, o_name in names
+            ]
+            for future in concurrent.futures.as_completed(futures):
+                future.result()
+
+        linked = f"linked{out.suffix}"
+        link_cmd = [
+            *compiler,
+            "-shared",
+            "-fPIC",
+            "-o",
+            linked,
+            *[o_name for _, o_name in names],
+        ]
+        logger.debug("Linking sharded library: %s", " ".join(link_cmd))
+        result = subprocess.run(link_cmd, cwd=work_dir, capture_output=True, text=True)
+        if result.returncode != 0:
+            raise CompileError(result.stderr or result.stdout)
+        shutil.move(str(work_dir / linked), out)
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)
+
+
 def _compile_with_msvc(cache_dir: Path, src: Path, out: Path, opt_flag: str) -> None:
     vcvars = _find_vcvars64()
     batch = cache_dir / "_build_model.bat"
@@ -123,6 +273,7 @@ def _compile_with_msvc(cache_dir: Path, src: Path, out: Path, opt_flag: str) -> 
         ),
         encoding="utf-8",
     )
+    logger.debug("MSVC compile batch: %s", batch)
     result = subprocess.run(["cmd", "/c", str(batch)], cwd=cache_dir, capture_output=True, text=True)
     if result.returncode != 0:
         raise CompileError(
@@ -132,33 +283,94 @@ def _compile_with_msvc(cache_dir: Path, src: Path, out: Path, opt_flag: str) -> 
         )
 
 
+def _compile_serial_unix(
+    cache_dir: Path,
+    src: Path,
+    out: Path,
+    opt_flag: str,
+    compiler: list[str],
+) -> None:
+    cmd = [*compiler, "-shared", "-fPIC", opt_flag, "-o", str(out), str(src), f"-I{cache_dir}"]
+    logger.info("Serial compile: %s", " ".join(cmd))
+    result = subprocess.run(cmd, cwd=cache_dir, capture_output=True, text=True)
+    if result.returncode != 0:
+        raise CompileError(result.stderr or result.stdout)
+
+
 def compile_model_library(cache_dir: Path, n_reactions: int = 0) -> Path:
     src = cache_dir / "generated_model.c"
     if not src.exists():
         raise CompileError(f"Missing generated source: {src}")
 
-    source_size = src.stat().st_size
+    c_source = src.read_text(encoding="utf-8")
+    source_size = len(c_source.encode("utf-8"))
+    chunked = CHUNK_MARKER in c_source[:512]
+
     if sys.platform == "win32":
         out = cache_dir / "libmodel.dll"
-        opt_flag = resolve_compile_opt_flag(n_reactions, source_size, is_msvc=True)
-        _compile_with_msvc(cache_dir, src, out, opt_flag)
+        opt_flag = resolve_compile_opt_flag(
+            n_reactions,
+            source_size,
+            is_msvc=True,
+            chunked=chunked,
+        )
+        logger.info(
+            "Compiling model library (%d bytes, %d reactions, chunked=%s, opt=%s)",
+            source_size,
+            n_reactions,
+            chunked,
+            opt_flag,
+        )
+        with timed_phase("C compilation (MSVC serial)", logger=logger):
+            _compile_with_msvc(cache_dir, src, out, opt_flag)
     elif sys.platform == "darwin":
         out = cache_dir / "libmodel.dylib"
         compiler = _find_unix_compiler()
-        opt_flag = resolve_compile_opt_flag(n_reactions, source_size, is_msvc=False)
-        cmd = [*compiler, "-shared", "-fPIC", opt_flag, "-o", str(out), str(src), f"-I{cache_dir}"]
-        result = subprocess.run(cmd, cwd=cache_dir, capture_output=True, text=True)
-        if result.returncode != 0:
-            raise CompileError(result.stderr or result.stdout)
+        compiler_name = _compiler_name(compiler)
+        opt_flag = resolve_compile_opt_flag(
+            n_reactions,
+            source_size,
+            is_msvc=False,
+            chunked=chunked,
+        )
+        logger.info(
+            "Compiling model library (%d bytes, %d reactions, chunked=%s, opt=%s)",
+            source_size,
+            n_reactions,
+            chunked,
+            opt_flag,
+        )
+        sharded = split_sharded_source(c_source) if chunked and compiler_name != "cl" else None
+        with timed_phase("C compilation", logger=logger):
+            if sharded is not None and len(sharded[1]) > 1:
+                _compile_sharded_unix(cache_dir, c_source, out, opt_flag, compiler)
+            else:
+                _compile_serial_unix(cache_dir, src, out, opt_flag, compiler)
     else:
         out = cache_dir / "libmodel.so"
         compiler = _find_unix_compiler()
-        opt_flag = resolve_compile_opt_flag(n_reactions, source_size, is_msvc=False)
-        cmd = [*compiler, "-shared", "-fPIC", opt_flag, "-o", str(out), str(src), f"-I{cache_dir}"]
-        result = subprocess.run(cmd, cwd=cache_dir, capture_output=True, text=True)
-        if result.returncode != 0:
-            raise CompileError(result.stderr or result.stdout)
+        compiler_name = _compiler_name(compiler)
+        opt_flag = resolve_compile_opt_flag(
+            n_reactions,
+            source_size,
+            is_msvc=False,
+            chunked=chunked,
+        )
+        logger.info(
+            "Compiling model library (%d bytes, %d reactions, chunked=%s, opt=%s)",
+            source_size,
+            n_reactions,
+            chunked,
+            opt_flag,
+        )
+        sharded = split_sharded_source(c_source) if chunked and compiler_name != "cl" else None
+        with timed_phase("C compilation", logger=logger):
+            if sharded is not None and len(sharded[1]) > 1:
+                _compile_sharded_unix(cache_dir, c_source, out, opt_flag, compiler)
+            else:
+                _compile_serial_unix(cache_dir, src, out, opt_flag, compiler)
 
     if not out.exists():
         raise CompileError(f"Expected output library was not created: {out}")
+    logger.info("Compiled model library: %s (%d bytes)", out, out.stat().st_size)
     return out

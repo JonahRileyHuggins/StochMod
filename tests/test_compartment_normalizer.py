@@ -51,7 +51,7 @@ def test_same_compartment_first_order_drops_volume():
     assert "Nucleus" not in out
 
 
-def test_bimolecular_divides_by_volume():
+def test_bimolecular_same_compartment_drops_volume():
     spec = _lr_spec()
     out = normalize_propensity(
         "kLR1_1 * cyt_prot__LIGAND_ * cyt_prot__RECEPTOR_ * Cytoplasm",
@@ -59,8 +59,8 @@ def test_bimolecular_divides_by_volume():
         reactant_species=["cyt_prot__LIGAND_", "cyt_prot__RECEPTOR_"],
         modifier_species=[],
     )
-    assert "/ Cytoplasm" in out
-    assert "* Cytoplasm" not in out
+    assert out == "kLR1_1 * cyt_prot__LIGAND_ * cyt_prot__RECEPTOR_"
+    assert "Cytoplasm" not in out
 
 
 def test_cross_compartment_uses_volume_ratio():

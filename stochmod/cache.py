@@ -13,6 +13,7 @@ CODEGEN_VERSION = "2"
 STOICH_LAYOUT_VERSION = "1"
 COMPARTMENT_NORMALIZATION_VERSION = "1"
 COMPILE_OPT_VERSION = "1"
+CHUNKING_VERSION = "1"
 
 
 def default_cache_root() -> Path:
@@ -29,6 +30,7 @@ def cache_key(sbml_bytes: bytes) -> str:
         + STOICH_LAYOUT_VERSION.encode()
         + COMPARTMENT_NORMALIZATION_VERSION.encode()
         + COMPILE_OPT_VERSION.encode()
+        + CHUNKING_VERSION.encode()
     )
     return hashlib.sha256(payload).hexdigest()
 
