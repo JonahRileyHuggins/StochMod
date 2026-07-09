@@ -34,3 +34,15 @@ def test_stochastic_module_api(tmp_path):
 
     mod.set_parameters(np.array([0.05]))
     assert mod.parameter_values.tolist() == [0.05]
+
+
+def test_lrmodel_simulation_completes(tmp_path):
+    lr_path = DATA / "LRModel.xml"
+    if not lr_path.exists():
+        pytest.skip("LRModel.xml not available")
+
+    mod = StochasticModule(lr_path, cache_dir=tmp_path / "lr_cache")
+    traj = mod.run(start=0.0, stop=10.0, step=0.1)
+
+    assert traj.shape == (101, len(mod.species_names))
+    assert np.all(np.isfinite(traj))

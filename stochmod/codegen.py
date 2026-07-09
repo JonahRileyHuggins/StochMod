@@ -9,7 +9,7 @@ import sympy as sp
 from sympy.parsing.sympy_parser import parse_expr
 from sympy.printing.c import C89CodePrinter
 
-from stochmod.sbml_parser import ModelSpec
+from stochmod.model_spec import ModelSpec
 
 
 class StochmodCPrinter(C89CodePrinter):

@@ -12,8 +12,9 @@ from stochmod.cache import (
     write_manifest,
 )
 from stochmod.codegen import write_generated_sources
+from stochmod.compartment_normalizer import normalize_model_propensities
 from stochmod.compiler import compile_model_library
-from stochmod.sbml_parser import ModelSpec, parse_sbml
+from stochmod.sbml_parser import parse_sbml
 
 
 def build_model(sbml_path: str | Path, cache_root: Path | None = None) -> Path:
@@ -24,6 +25,8 @@ def build_model(sbml_path: str | Path, cache_root: Path | None = None) -> Path:
         return cache_dir
 
     spec = parse_sbml(sbml_path)
+    spec.propensity_exprs = normalize_model_propensities(spec, spec.reaction_contexts)
+
     cache_dir.mkdir(parents=True, exist_ok=True)
 
     np.save(cache_dir / "stoich.npy", spec.stoich_matrix)
@@ -45,6 +48,7 @@ def build_model(sbml_path: str | Path, cache_root: Path | None = None) -> Path:
         "n_parameters": len(spec.parameter_ids),
         "n_compartments": len(spec.compartment_ids),
         "symbol_map": spec.symbol_map,
+        "propensity_exprs": spec.propensity_exprs,
     }
     write_manifest(cache_dir, manifest)
     return cache_dir

@@ -3,29 +3,16 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
 from pathlib import Path
 
 import libsbml
 import numpy as np
 
+from stochmod.model_spec import ModelSpec, ReactionContext
+
 
 class SBMLParseError(ValueError):
     pass
-
-
-@dataclass
-class ModelSpec:
-    species_ids: list[str]
-    parameter_ids: list[str]
-    compartment_ids: list[str]
-    reaction_ids: list[str]
-    species_init: np.ndarray
-    parameter_values: np.ndarray
-    compartment_sizes: np.ndarray
-    stoich_matrix: np.ndarray
-    propensity_exprs: list[str]
-    symbol_map: dict[str, str] = field(default_factory=dict)
 
 
 def _require(condition: bool, message: str) -> None:
@@ -98,10 +85,12 @@ def parse_sbml(path: str | Path) -> ModelSpec:
     species_ids: list[str] = []
     species_init: list[float] = []
     species_index: dict[str, int] = {}
+    species_compartments: dict[str, str] = {}
     for i in range(model.getNumSpecies()):
         sp = model.getSpecies(i)
         species_ids.append(sp.getId())
         species_index[sp.getId()] = i
+        species_compartments[sp.getId()] = sp.getCompartment()
         comp_size = compartment_sizes[compartment_index[sp.getCompartment()]]
         species_init.append(_species_initial(sp, comp_size))
 
@@ -116,6 +105,7 @@ def parse_sbml(path: str | Path) -> ModelSpec:
 
     reaction_ids: list[str] = []
     propensity_exprs: list[str] = []
+    reaction_contexts: list[ReactionContext] = []
     n_species = len(species_ids)
     n_reactions = model.getNumReactions()
     stoich = np.zeros((n_species, n_reactions), dtype=np.int64)
@@ -132,6 +122,13 @@ def parse_sbml(path: str | Path) -> ModelSpec:
         rxn = model.getReaction(r_idx)
         reaction_ids.append(rxn.getId())
 
+        reactant_species = [
+            rxn.getReactant(j).getSpecies() for j in range(rxn.getNumReactants())
+        ]
+        modifier_species = [
+            rxn.getModifier(j).getSpecies() for j in range(rxn.getNumModifiers())
+        ]
+
         local_names: dict[str, str] = {}
         kl = rxn.getKineticLaw()
         _require(kl is not None, f"Reaction {rxn.getId()} has no kinetic law")
@@ -145,7 +142,15 @@ def parse_sbml(path: str | Path) -> ModelSpec:
                 parameter_values.append(float(local.getValue()) if local.isSetValue() else 0.0)
                 symbol_map[promoted] = promoted
 
-        propensity_exprs.append(_formula_from_kinetic_law(kl, local_names))
+        raw_formula = _formula_from_kinetic_law(kl, local_names)
+        propensity_exprs.append(raw_formula)
+        reaction_contexts.append(
+            ReactionContext(
+                reaction_id=rxn.getId(),
+                reactant_species=reactant_species,
+                modifier_species=modifier_species,
+            )
+        )
 
         for j in range(rxn.getNumReactants()):
             sr = rxn.getReactant(j)
@@ -157,7 +162,7 @@ def parse_sbml(path: str | Path) -> ModelSpec:
             s_idx = species_index[sr.getSpecies()]
             stoich[s_idx, r_idx] += int(sr.getStoichiometry())
 
-    return ModelSpec(
+    spec = ModelSpec(
         species_ids=species_ids,
         parameter_ids=parameter_ids,
         compartment_ids=compartment_ids,
@@ -168,4 +173,7 @@ def parse_sbml(path: str | Path) -> ModelSpec:
         stoich_matrix=stoich,
         propensity_exprs=propensity_exprs,
         symbol_map=symbol_map,
+        species_compartments=species_compartments,
+        reaction_contexts=reaction_contexts,
     )
+    return spec

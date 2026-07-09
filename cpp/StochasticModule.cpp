@@ -6,6 +6,23 @@
 
 namespace stochmod {
 
+namespace {
+
+// std::poisson_distribution uses an O(lambda) algorithm that stalls for large means.
+int draw_poisson(double lambda, std::mt19937 &generator) {
+    if (lambda <= 0.0) {
+        return 0;
+    }
+    if (lambda < 50.0) {
+        std::poisson_distribution<int> dist(lambda);
+        return dist(generator);
+    }
+    std::normal_distribution<double> dist(lambda, std::sqrt(lambda));
+    return std::max(0, static_cast<int>(std::lround(dist(generator))));
+}
+
+} // namespace
+
 StochasticModule::StochasticModule(
     const std::string &cache_dir,
     const std::vector<std::string> &species_ids,
@@ -83,8 +100,7 @@ void StochasticModule::compute_reactions() {
 
 void StochasticModule::sample_poisson() {
     for (Eigen::Index i = 0; i < propensities_.size(); ++i) {
-        std::poisson_distribution<int> dist(propensities_(i) * delta_t_);
-        realizations_(i) = dist(generator_);
+        realizations_(i) = draw_poisson(propensities_(i) * delta_t_, generator_);
     }
 }
 

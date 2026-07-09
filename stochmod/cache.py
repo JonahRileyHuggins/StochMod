@@ -9,8 +9,9 @@ import sys
 from pathlib import Path
 from typing import Any
 
-CODEGEN_VERSION = "1"
+CODEGEN_VERSION = "2"
 STOICH_LAYOUT_VERSION = "1"
+COMPARTMENT_NORMALIZATION_VERSION = "1"
 
 
 def default_cache_root() -> Path:
@@ -21,7 +22,12 @@ def default_cache_root() -> Path:
 
 
 def cache_key(sbml_bytes: bytes) -> str:
-    payload = sbml_bytes + CODEGEN_VERSION.encode() + STOICH_LAYOUT_VERSION.encode()
+    payload = (
+        sbml_bytes
+        + CODEGEN_VERSION.encode()
+        + STOICH_LAYOUT_VERSION.encode()
+        + COMPARTMENT_NORMALIZATION_VERSION.encode()
+    )
     return hashlib.sha256(payload).hexdigest()
 
 
