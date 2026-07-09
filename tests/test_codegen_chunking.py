@@ -41,6 +41,7 @@ def test_chunked_source_has_blocks_and_driver():
     _, source, meta = generate_model_sources(spec)
 
     assert meta["chunked"] is True
+    assert meta["codegen_backend"] == "direct"
     assert meta["n_blocks"] == 10
     assert CHUNK_MARKER in source
     assert SHARD_BLOCK_OPEN in source

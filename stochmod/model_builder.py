@@ -92,6 +92,7 @@ def build_model(
         "codegen_chunked": codegen_meta.get("chunked", False),
         "codegen_chunk_size": codegen_meta.get("chunk_size"),
         "codegen_n_blocks": codegen_meta.get("n_blocks", 0),
+        "codegen_backend": codegen_meta.get("codegen_backend"),
     }
     write_manifest(cache_dir, manifest)
     logger.info("Model build complete: %s", cache_dir)

@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-CODEGEN_VERSION = "2"
+CODEGEN_VERSION = "3"
 STOICH_LAYOUT_VERSION = "1"
 COMPARTMENT_NORMALIZATION_VERSION = "1"
 COMPILE_OPT_VERSION = "1"

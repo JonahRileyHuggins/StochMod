@@ -183,8 +183,18 @@ def _compile_one_object(
     work_dir: Path,
     c_name: str,
     o_name: str,
+    include_dir: Path,
 ) -> None:
-    cmd = [*compiler, opt_flag, "-fPIC", "-c", "-o", o_name, c_name]
+    cmd = [
+        *compiler,
+        opt_flag,
+        "-fPIC",
+        "-c",
+        "-o",
+        o_name,
+        c_name,
+        f"-I{include_dir}",
+    ]
     logger.debug("Compiling object: %s", " ".join(cmd))
     result = subprocess.run(cmd, cwd=work_dir, capture_output=True, text=True)
     if result.returncode != 0:
@@ -215,6 +225,7 @@ def _compile_sharded_unix(
 
     work_dir = Path(tempfile.mkdtemp(prefix="stochmod_shard_", dir=cache_dir))
     try:
+        shutil.copy2(cache_dir / "model_api.h", work_dir / "model_api.h")
         names: list[tuple[str, str]] = []
         (work_dir / "driver.c").write_text(driver_src, encoding="utf-8")
         names.append(("driver.c", "driver.o"))
@@ -233,6 +244,7 @@ def _compile_sharded_unix(
                     work_dir,
                     c_name,
                     o_name,
+                    work_dir,
                 )
                 for c_name, o_name in names
             ]

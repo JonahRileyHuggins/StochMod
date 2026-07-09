@@ -10,6 +10,7 @@ import sympy as sp
 from sympy.parsing.sympy_parser import parse_expr
 from sympy.printing.c import C89CodePrinter
 
+from stochmod.formula_c import build_entity_to_c, sbml_expr_to_c
 from stochmod.log import get_logger
 from stochmod.model_spec import ModelSpec
 
@@ -140,6 +141,40 @@ def _emit_flat_body(propensity_exprs: list[sp.Expr]) -> list[str]:
     return lines
 
 
+def _emit_chunked_blocks_direct(
+    propensity_exprs: list[str],
+    entity_to_c: dict[str, str],
+    *,
+    block_size: int,
+) -> tuple[list[str], list[str], list[str], int]:
+    """Return prototypes, block definitions, driver calls, and block count."""
+    proto_lines: list[str] = []
+    block_defs: list[str] = []
+    call_lines: list[str] = []
+
+    n_blocks = (len(propensity_exprs) + block_size - 1) // block_size
+    width = max(3, len(str(max(n_blocks - 1, 0))))
+
+    for block_idx, start in enumerate(range(0, len(propensity_exprs), block_size)):
+        end = min(start + block_size, len(propensity_exprs))
+        block_exprs = propensity_exprs[start:end]
+        body_lines = [
+            f"    propensities_out[{start + offset}] = {sbml_expr_to_c(expr, entity_to_c)};"
+            for offset, expr in enumerate(block_exprs)
+        ]
+
+        name = f"prop_block_{block_idx:0{width}d}"
+        proto_lines.append(f"void {name}({_PROP_SIG});")
+        block_defs.append(SHARD_BLOCK_OPEN)
+        block_defs.append(f"STOCHMOD_NOINLINE void {name}({_PROP_SIG}) {{")
+        block_defs.extend(body_lines)
+        block_defs.append("}")
+        block_defs.append(SHARD_BLOCK_CLOSE)
+        call_lines.append(f"  {name}({_PROP_ARGS});")
+
+    return proto_lines, block_defs, call_lines, n_blocks
+
+
 def _emit_chunked_blocks(
     propensity_exprs: list[sp.Expr],
     *,
@@ -204,30 +239,36 @@ STOCHMOD_EXPORT void compute_propensities(
 
 def generate_model_sources(spec: ModelSpec) -> tuple[str, str, dict[str, object]]:
     """Return header, C source, and codegen metadata."""
-    id_to_sym = _build_symbol_tables(spec)
     n_reactions = len(spec.propensity_exprs)
-
-    logger.debug(
-        "Parsing %d propensity expressions (%d species, %d parameters)",
-        n_reactions,
-        len(spec.species_ids),
-        len(spec.parameter_ids),
-    )
-    propensity_exprs = [_parse_propensity(expr, id_to_sym) for expr in spec.propensity_exprs]
-
     metadata: dict[str, object] = {
         "chunked": False,
         "chunk_size": None,
         "n_blocks": 0,
+        "codegen_backend": "sympy",
     }
 
     if should_chunk(n_reactions):
+        entity_to_c = build_entity_to_c(spec)
         block_size = _chunk_block_size()
-        proto_lines, block_defs, call_lines, n_blocks = _emit_chunked_blocks(
-            propensity_exprs,
+        logger.info(
+            "Direct C codegen for %d reactions (%d species, %d parameters)",
+            n_reactions,
+            len(spec.species_ids),
+            len(spec.parameter_ids),
+        )
+        proto_lines, block_defs, call_lines, n_blocks = _emit_chunked_blocks_direct(
+            spec.propensity_exprs,
+            entity_to_c,
             block_size=block_size,
         )
-        metadata.update({"chunked": True, "chunk_size": block_size, "n_blocks": n_blocks})
+        metadata.update(
+            {
+                "chunked": True,
+                "chunk_size": block_size,
+                "n_blocks": n_blocks,
+                "codegen_backend": "direct",
+            }
+        )
         logger.info(
             "Chunked codegen: %d reactions -> %d blocks of up to %d",
             n_reactions,
@@ -256,6 +297,16 @@ def generate_model_sources(spec: ModelSpec) -> tuple[str, str, dict[str, object]
         ]
         source = "\n".join(source_lines)
     else:
+        id_to_sym = _build_symbol_tables(spec)
+        logger.debug(
+            "SymPy codegen for %d reactions (%d species, %d parameters)",
+            n_reactions,
+            len(spec.species_ids),
+            len(spec.parameter_ids),
+        )
+        propensity_exprs = [
+            _parse_propensity(expr, id_to_sym) for expr in spec.propensity_exprs
+        ]
         logger.debug("Flat codegen with global CSE over %d reactions", n_reactions)
         body_lines = _emit_flat_body(propensity_exprs)
         source = (
