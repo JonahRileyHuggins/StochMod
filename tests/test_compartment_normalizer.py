@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 
 from stochmod.compartment_normalizer import normalize_propensity
-from stochmod.model_spec import ModelSpec
+from stochmod.model_spec import ModelSpec, SparseCSC
 
 
 def _lr_spec() -> ModelSpec:
@@ -27,7 +27,7 @@ def _lr_spec() -> ModelSpec:
         species_init=np.zeros(9),
         parameter_values=np.array([0.0005]),
         compartment_sizes=np.array([5.25e-12, 1.75e-12]),
-        stoich_matrix=np.zeros((9, 1)),
+        stoich_matrix=SparseCSC.from_coo([], [], [], shape=(9, 1)),
         propensity_exprs=["kGac1_1 * nuc_gene_i__LIGAND_ * Nucleus"],
         species_compartments={
             "nuc_gene_i__LIGAND_": "Nucleus",

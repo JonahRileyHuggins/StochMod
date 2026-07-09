@@ -18,7 +18,11 @@ PYBIND11_MODULE(_stochmod_core, m) {
                  const Eigen::VectorXd &,
                  const Eigen::VectorXd &,
                  const Eigen::VectorXd &,
-                 const Eigen::MatrixXd &>(),
+                 const Eigen::VectorXd &,
+                 const Eigen::VectorXi &,
+                 const Eigen::VectorXi &,
+                 int,
+                 int>(),
              py::arg("cache_dir"),
              py::arg("species_ids"),
              py::arg("parameter_ids"),
@@ -26,7 +30,11 @@ PYBIND11_MODULE(_stochmod_core, m) {
              py::arg("initial_state"),
              py::arg("parameter_values"),
              py::arg("compartment_sizes"),
-             py::arg("stoich_matrix"))
+             py::arg("stoich_data"),
+             py::arg("stoich_indices"),
+             py::arg("stoich_indptr"),
+             py::arg("n_species"),
+             py::arg("n_reactions"))
         .def(
             "run",
             [](stochmod::StochasticModule &self, double start, double stop, double step_size) {

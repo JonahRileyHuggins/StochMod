@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 CODEGEN_VERSION = "3"
-STOICH_LAYOUT_VERSION = "1"
+STOICH_LAYOUT_VERSION = "2"
 COMPARTMENT_NORMALIZATION_VERSION = "1"
 COMPILE_OPT_VERSION = "1"
 CHUNKING_VERSION = "1"
@@ -65,4 +65,11 @@ def is_cache_valid(cache_dir: Path) -> bool:
     if not (cache_dir / "manifest.json").exists():
         return False
     lib = library_path(cache_dir)
-    return lib.exists()
+    if not lib.exists():
+        return False
+    # Prefer sparse CSC artifacts; accept legacy dense only if present.
+    has_sparse = (cache_dir / "stoich_data.npy").exists() and (
+        cache_dir / "stoich_indices.npy"
+    ).exists() and (cache_dir / "stoich_indptr.npy").exists()
+    has_dense = (cache_dir / "stoich.npy").exists()
+    return has_sparse or has_dense

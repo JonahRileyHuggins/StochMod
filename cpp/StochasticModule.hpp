@@ -23,7 +23,11 @@ class StochasticModule {
         const Eigen::VectorXd &initial_state,
         const Eigen::VectorXd &parameter_values,
         const Eigen::VectorXd &compartment_sizes,
-        const Eigen::MatrixXd &stoich_matrix);
+        const Eigen::VectorXd &stoich_data,
+        const Eigen::VectorXi &stoich_indices,
+        const Eigen::VectorXi &stoich_indptr,
+        int n_species,
+        int n_reactions);
 
     Eigen::MatrixXd run(double start, double stop, double step_size);
 
@@ -44,8 +48,7 @@ class StochasticModule {
     void compute_reactions();
     void sample_poisson();
     void constrain_tau(const Eigen::VectorXd &last_state);
-    Eigen::VectorXd compute_new_state(const Eigen::VectorXd &last_state);
-    Eigen::VectorXd get_last_step_result(int step_index) const;
+    Eigen::VectorXd compute_new_state(const Eigen::VectorXd &last_state) const;
     void record_step_result(const Eigen::VectorXd &state_vector, int timepoint);
 
     std::string cache_dir_;
@@ -60,7 +63,13 @@ class StochasticModule {
     Eigen::VectorXd initial_state_;
     Eigen::VectorXd parameter_values_;
     Eigen::VectorXd compartment_sizes_;
-    Eigen::MatrixXd stoich_matrix_;
+
+    // CSC stoichiometry: column j occupies [indptr[j], indptr[j+1]).
+    Eigen::VectorXd stoich_data_;
+    Eigen::VectorXi stoich_indices_;
+    Eigen::VectorXi stoich_indptr_;
+    int n_species_ = 0;
+    int n_reactions_ = 0;
 
     Eigen::VectorXd propensities_;
     Eigen::VectorXd realizations_;

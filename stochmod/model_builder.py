@@ -16,6 +16,7 @@ from stochmod.codegen import write_generated_sources
 from stochmod.compartment_normalizer import normalize_model_propensities
 from stochmod.compiler import compile_model_library, resolve_compile_opt_flag
 from stochmod.log import configure_logging, get_logger, timed_phase
+from stochmod.model_spec import SparseCSC
 from stochmod.sbml_parser import parse_sbml
 
 logger = get_logger("model_builder")
@@ -48,6 +49,14 @@ def build_model(
         len(spec.parameter_ids),
         len(spec.compartment_ids),
     )
+    logger.info(
+        "Sparse stoichiometry: shape=%s nnz=%d (%.4f%% dense)",
+        spec.stoich_matrix.shape,
+        spec.stoich_matrix.nnz,
+        100.0
+        * spec.stoich_matrix.nnz
+        / max(1, spec.stoich_matrix.shape[0] * spec.stoich_matrix.shape[1]),
+    )
 
     with timed_phase("Compartment normalization", logger=logger):
         spec.propensity_exprs = normalize_model_propensities(spec, spec.reaction_contexts)
@@ -55,7 +64,9 @@ def build_model(
     cache_dir.mkdir(parents=True, exist_ok=True)
 
     with timed_phase("Array serialization", logger=logger):
-        np.save(cache_dir / "stoich.npy", spec.stoich_matrix)
+        np.save(cache_dir / "stoich_data.npy", spec.stoich_matrix.data)
+        np.save(cache_dir / "stoich_indices.npy", spec.stoich_matrix.indices)
+        np.save(cache_dir / "stoich_indptr.npy", spec.stoich_matrix.indptr)
         np.save(cache_dir / "initial_state.npy", spec.species_init)
         np.save(cache_dir / "parameter_values.npy", spec.parameter_values)
         np.save(cache_dir / "compartment_sizes.npy", spec.compartment_sizes)
@@ -93,15 +104,53 @@ def build_model(
         "codegen_chunk_size": codegen_meta.get("chunk_size"),
         "codegen_n_blocks": codegen_meta.get("n_blocks", 0),
         "codegen_backend": codegen_meta.get("codegen_backend"),
+        "stoich_format": "csc",
+        "stoich_nnz": spec.stoich_matrix.nnz,
+        "stoich_shape": list(spec.stoich_matrix.shape),
     }
     write_manifest(cache_dir, manifest)
     logger.info("Model build complete: %s", cache_dir)
     return cache_dir
 
 
-def load_arrays(cache_dir: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    stoich = np.load(cache_dir / "stoich.npy")
+def load_arrays(
+    cache_dir: Path,
+) -> tuple[SparseCSC, np.ndarray, np.ndarray, np.ndarray]:
+    """Load sparse stoichiometry and dense state/parameter arrays from cache."""
+    manifest = None
+    try:
+        from stochmod.cache import read_manifest
+
+        manifest = read_manifest(cache_dir)
+    except Exception:
+        manifest = None
+
     initial_state = np.load(cache_dir / "initial_state.npy")
     parameter_values = np.load(cache_dir / "parameter_values.npy")
     compartment_sizes = np.load(cache_dir / "compartment_sizes.npy")
+
+    data_path = cache_dir / "stoich_data.npy"
+    if data_path.exists():
+        data = np.load(data_path)
+        indices = np.load(cache_dir / "stoich_indices.npy")
+        indptr = np.load(cache_dir / "stoich_indptr.npy")
+        if manifest and "stoich_shape" in manifest:
+            shape = (int(manifest["stoich_shape"][0]), int(manifest["stoich_shape"][1]))
+        else:
+            n_species = int(initial_state.shape[0])
+            n_reactions = int(indptr.shape[0] - 1)
+            shape = (n_species, n_reactions)
+        stoich = SparseCSC(
+            data=np.asarray(data, dtype=np.float64),
+            indices=np.asarray(indices, dtype=np.int32),
+            indptr=np.asarray(indptr, dtype=np.int32),
+            shape=shape,
+        )
+    else:
+        # Legacy dense cache fallback for older artifacts.
+        dense = np.load(cache_dir / "stoich.npy")
+        rows, cols = np.nonzero(dense)
+        vals = dense[rows, cols]
+        stoich = SparseCSC.from_coo(rows, cols, vals, shape=dense.shape)
+
     return stoich, initial_state, parameter_values, compartment_sizes

@@ -10,7 +10,7 @@ from stochmod.codegen import (
     generate_model_sources,
     should_chunk,
 )
-from stochmod.model_spec import ModelSpec
+from stochmod.model_spec import ModelSpec, SparseCSC
 
 
 def _synthetic_spec(n_reactions: int) -> ModelSpec:
@@ -26,7 +26,7 @@ def _synthetic_spec(n_reactions: int) -> ModelSpec:
         species_init=np.array([1.0, 2.0, 3.0]),
         parameter_values=np.array([0.5]),
         compartment_sizes=np.array([1.0]),
-        stoich_matrix=np.zeros((3, n_reactions), dtype=np.int64),
+        stoich_matrix=SparseCSC.from_coo([], [], [], shape=(3, n_reactions)),
         propensity_exprs=[f"k * S{i % 3}" for i in range(n_reactions)],
     )
 

@@ -31,7 +31,11 @@ StochasticModule::StochasticModule(
     const Eigen::VectorXd &initial_state,
     const Eigen::VectorXd &parameter_values,
     const Eigen::VectorXd &compartment_sizes,
-    const Eigen::MatrixXd &stoich_matrix)
+    const Eigen::VectorXd &stoich_data,
+    const Eigen::VectorXi &stoich_indices,
+    const Eigen::VectorXi &stoich_indptr,
+    int n_species,
+    int n_reactions)
     : cache_dir_(cache_dir),
       species_ids_(species_ids),
       parameter_ids_(parameter_ids),
@@ -39,7 +43,11 @@ StochasticModule::StochasticModule(
       initial_state_(initial_state),
       parameter_values_(parameter_values),
       compartment_sizes_(compartment_sizes),
-      stoich_matrix_(stoich_matrix) {
+      stoich_data_(stoich_data),
+      stoich_indices_(stoich_indices),
+      stoich_indptr_(stoich_indptr),
+      n_species_(n_species),
+      n_reactions_(n_reactions) {
     if (initial_state.size() != static_cast<Eigen::Index>(species_ids.size())) {
         throw std::invalid_argument("initial_state size must match species_ids");
     }
@@ -49,13 +57,22 @@ StochasticModule::StochasticModule(
     if (compartment_sizes.size() != static_cast<Eigen::Index>(compartment_ids.size())) {
         throw std::invalid_argument("compartment_sizes size must match compartment_ids");
     }
-    if (stoich_matrix.rows() != static_cast<Eigen::Index>(species_ids.size())) {
-        throw std::invalid_argument("stoich_matrix row count must match species count");
+    if (n_species != static_cast<int>(species_ids.size())) {
+        throw std::invalid_argument("n_species must match species_ids size");
+    }
+    if (stoich_indptr_.size() != n_reactions_ + 1) {
+        throw std::invalid_argument("stoich_indptr size must be n_reactions + 1");
+    }
+    if (stoich_data_.size() != stoich_indices_.size()) {
+        throw std::invalid_argument("stoich_data and stoich_indices size mismatch");
+    }
+    if (stoich_indptr_(0) != 0 || stoich_indptr_(n_reactions_) != stoich_data_.size()) {
+        throw std::invalid_argument("stoich CSC indptr is inconsistent with data length");
     }
 
     state_ = initial_state_;
-    propensities_.resize(stoich_matrix_.cols());
-    realizations_.resize(stoich_matrix_.cols());
+    propensities_.resize(n_reactions_);
+    realizations_.resize(n_reactions_);
 
     for (int i = 0; i < static_cast<int>(species_ids_.size()); ++i) {
         entity_lookup_[species_ids_[i]] = {EntityType::Species, i};
@@ -88,7 +105,7 @@ Eigen::VectorXd StochasticModule::make_timepoints(double start, double stop, dou
 void StochasticModule::set_simulation_settings(double start, double stop, double step) {
     delta_t_ = step;
     timesteps_ = make_timepoints(start, stop, step);
-    results_matrix_.resize(timesteps_.size(), species_ids_.size());
+    results_matrix_.resize(timesteps_.size(), n_species_);
     state_ = initial_state_;
     record_step_result(state_, 0);
 }
@@ -105,20 +122,40 @@ void StochasticModule::sample_poisson() {
 }
 
 void StochasticModule::constrain_tau(const Eigen::VectorXd &last_state) {
-    const int num_cols = static_cast<int>(stoich_matrix_.cols());
-    Eigen::ArrayXd tmp(realizations_.size());
-
-    for (int j = 0; j < num_cols; ++j) {
-        tmp = (last_state.array() * stoich_matrix_.col(j).array()).abs();
-        const double masked_min = (tmp > 0.0).select(tmp, inf_).minCoeff();
-        const double r_mi = std::isfinite(masked_min) ? masked_min : realizations_(j);
-        realizations_(j) = std::min(realizations_(j), r_mi);
+    // Sparse equivalent of the dense column-wise min(|state * stoich_col|).
+    for (int j = 0; j < n_reactions_; ++j) {
+        if (realizations_(j) <= 0.0) {
+            continue;
+        }
+        const int start = stoich_indptr_(j);
+        const int end = stoich_indptr_(j + 1);
+        double masked_min = inf_;
+        for (int k = start; k < end; ++k) {
+            const double tmp = std::abs(last_state(stoich_indices_(k)) * stoich_data_(k));
+            if (tmp > 0.0 && tmp < masked_min) {
+                masked_min = tmp;
+            }
+        }
+        if (std::isfinite(masked_min)) {
+            realizations_(j) = std::min(realizations_(j), masked_min);
+        }
     }
 }
 
-Eigen::VectorXd StochasticModule::compute_new_state(const Eigen::VectorXd &last_state) {
+Eigen::VectorXd StochasticModule::compute_new_state(const Eigen::VectorXd &last_state) const {
+    // Apply only fired reaction columns: O(nnz of fired columns), not O(n_species * n_reactions).
     Eigen::VectorXd new_state = last_state;
-    new_state.noalias() += stoich_matrix_ * realizations_;
+    for (int j = 0; j < n_reactions_; ++j) {
+        const double firings = realizations_(j);
+        if (firings == 0.0) {
+            continue;
+        }
+        const int start = stoich_indptr_(j);
+        const int end = stoich_indptr_(j + 1);
+        for (int k = start; k < end; ++k) {
+            new_state(stoich_indices_(k)) += stoich_data_(k) * firings;
+        }
+    }
     return new_state.array().round().matrix();
 }
 
@@ -126,22 +163,14 @@ void StochasticModule::record_step_result(const Eigen::VectorXd &state_vector, i
     results_matrix_.row(timepoint) = state_vector.transpose();
 }
 
-Eigen::VectorXd StochasticModule::get_last_step_result(int step_index) const {
-    const int t = (step_index > 0) ? step_index - 1 : step_index;
-    return results_matrix_.row(t).transpose();
-}
-
 void StochasticModule::step(int step_index) {
-    Eigen::VectorXd last_state = get_last_step_result(step_index);
-    state_ = last_state;
-
     compute_reactions();
     sample_poisson();
 
-    Eigen::VectorXd new_state = compute_new_state(last_state);
+    Eigen::VectorXd new_state = compute_new_state(state_);
     if (new_state.minCoeff() < 0.0) {
-        constrain_tau(last_state);
-        new_state = compute_new_state(last_state);
+        constrain_tau(state_);
+        new_state = compute_new_state(state_);
     }
 
     state_ = new_state;

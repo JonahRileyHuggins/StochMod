@@ -34,4 +34,5 @@ def test_build_model_cache_reuse(tmp_path):
     second = build_model(sbml, cache_root=cache_root)
     assert first == second
     assert (first / "manifest.json").exists()
-    assert np.load(first / "stoich.npy").shape == (1, 1)
+    assert np.load(first / "stoich_data.npy").shape[0] >= 1
+    assert np.load(first / "stoich_indptr.npy").shape[0] == 2

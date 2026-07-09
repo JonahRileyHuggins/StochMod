@@ -8,7 +8,7 @@ from pathlib import Path
 import libsbml
 import numpy as np
 
-from stochmod.model_spec import ModelSpec, ReactionContext
+from stochmod.model_spec import ModelSpec, ReactionContext, SparseCSC
 
 
 class SBMLParseError(ValueError):
@@ -108,7 +108,9 @@ def parse_sbml(path: str | Path) -> ModelSpec:
     reaction_contexts: list[ReactionContext] = []
     n_species = len(species_ids)
     n_reactions = model.getNumReactions()
-    stoich = np.zeros((n_species, n_reactions), dtype=np.int64)
+    stoich_rows: list[int] = []
+    stoich_cols: list[int] = []
+    stoich_vals: list[float] = []
 
     symbol_map: dict[str, str] = {}
     for sid in species_ids:
@@ -155,12 +157,23 @@ def parse_sbml(path: str | Path) -> ModelSpec:
         for j in range(rxn.getNumReactants()):
             sr = rxn.getReactant(j)
             s_idx = species_index[sr.getSpecies()]
-            stoich[s_idx, r_idx] -= int(sr.getStoichiometry())
+            stoich_rows.append(s_idx)
+            stoich_cols.append(r_idx)
+            stoich_vals.append(-float(sr.getStoichiometry()))
 
         for j in range(rxn.getNumProducts()):
             sr = rxn.getProduct(j)
             s_idx = species_index[sr.getSpecies()]
-            stoich[s_idx, r_idx] += int(sr.getStoichiometry())
+            stoich_rows.append(s_idx)
+            stoich_cols.append(r_idx)
+            stoich_vals.append(float(sr.getStoichiometry()))
+
+    stoich = SparseCSC.from_coo(
+        stoich_rows,
+        stoich_cols,
+        stoich_vals,
+        shape=(n_species, n_reactions),
+    )
 
     spec = ModelSpec(
         species_ids=species_ids,

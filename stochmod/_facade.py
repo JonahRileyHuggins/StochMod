@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 
 from stochmod.cache import read_manifest
-from stochmod.log import configure_logging
+from stochmod.log import configure_logging, get_logger
 from stochmod.model_builder import build_model, load_arrays
 
 try:
@@ -16,6 +16,8 @@ except ImportError as exc:  # pragma: no cover - extension built at install time
     raise ImportError(
         "stochmod core extension is not built. Install with `pip install .` first."
     ) from exc
+
+logger = get_logger("facade")
 
 
 class StochasticModule:
@@ -41,6 +43,12 @@ class StochasticModule:
         self._parameter_ids = list(manifest["parameter_ids"])
         self._compartment_ids = list(manifest.get("compartment_ids", []))
 
+        logger.info(
+            "Loading core with sparse CSC stoich: shape=%s nnz=%d",
+            stoich.shape,
+            stoich.nnz,
+        )
+
         self._core = _CoreStochasticModule(
             str(built_dir),
             self._species_names,
@@ -49,7 +57,11 @@ class StochasticModule:
             initial_state.astype(np.float64),
             parameter_values.astype(np.float64),
             compartment_sizes.astype(np.float64),
-            stoich.astype(np.float64),
+            stoich.data.astype(np.float64),
+            stoich.indices.astype(np.int32),
+            stoich.indptr.astype(np.int32),
+            int(stoich.shape[0]),
+            int(stoich.shape[1]),
         )
 
     @property
