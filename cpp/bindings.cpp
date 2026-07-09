@@ -47,6 +47,16 @@ PYBIND11_MODULE(_stochmod_core, m) {
         .def("update", &stochmod::StochasticModule::update, py::arg("key"), py::arg("value"))
         .def("set_state", &stochmod::StochasticModule::set_state, py::arg("values"))
         .def("set_parameters", &stochmod::StochasticModule::set_parameters, py::arg("values"))
+        .def(
+            "get_state",
+            [](const stochmod::StochasticModule &self) { return self.get_state(); })
+        .def(
+            "advance",
+            [](stochmod::StochasticModule &self, double dt) {
+                py::gil_scoped_release release;
+                return self.advance(dt);
+            },
+            py::arg("dt"))
         .def_property_readonly(
             "species_names",
             [](const stochmod::StochasticModule &self) { return self.species_names(); })

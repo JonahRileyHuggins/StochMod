@@ -89,6 +89,17 @@ class StochasticModule:
     def set_parameters(self, new_parameter_values: np.ndarray) -> None:
         self._core.set_parameters(np.asarray(new_parameter_values, dtype=np.float64).reshape(-1))
 
+    def get_state(self) -> np.ndarray:
+        """Return a copy of the live species amount vector."""
+        return np.asarray(self._core.get_state(), dtype=np.float64)
+
+    def advance(self, dt: float) -> np.ndarray:
+        """Advance one tau-leap step of size ``dt`` without resetting state.
+
+        Returns the new live species amount vector (copy).
+        """
+        return np.asarray(self._core.advance(float(dt)), dtype=np.float64)
+
     def run(self, start: float, stop: float, step: float) -> np.ndarray:
         result = self._core.run(float(start), float(stop), float(step))
         return np.asarray(result, dtype=np.float64)

@@ -163,7 +163,7 @@ void StochasticModule::record_step_result(const Eigen::VectorXd &state_vector, i
     results_matrix_.row(timepoint) = state_vector.transpose();
 }
 
-void StochasticModule::step(int step_index) {
+void StochasticModule::leap_once() {
     compute_reactions();
     sample_poisson();
 
@@ -174,7 +174,11 @@ void StochasticModule::step(int step_index) {
     }
 
     state_ = new_state;
-    record_step_result(new_state, step_index);
+}
+
+void StochasticModule::step(int step_index) {
+    leap_once();
+    record_step_result(state_, step_index);
 }
 
 Eigen::MatrixXd StochasticModule::run(double start, double stop, double step_size) {
@@ -183,6 +187,19 @@ Eigen::MatrixXd StochasticModule::run(double start, double stop, double step_siz
         this->step(t);
     }
     return results_matrix_;
+}
+
+Eigen::VectorXd StochasticModule::get_state() const {
+    return state_;
+}
+
+Eigen::VectorXd StochasticModule::advance(double dt) {
+    if (dt <= 0.0) {
+        throw std::invalid_argument("advance dt must be positive");
+    }
+    delta_t_ = dt;
+    leap_once();
+    return state_;
 }
 
 void StochasticModule::update(const std::string &key, double value) {

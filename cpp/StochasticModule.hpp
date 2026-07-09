@@ -35,6 +35,15 @@ class StochasticModule {
     void set_state(const Eigen::VectorXd &values);
     void set_parameters(const Eigen::VectorXd &values);
 
+    /** Live species amounts (copy of internal state_). */
+    Eigen::VectorXd get_state() const;
+
+    /**
+     * Advance one constrained tau-leap step of size dt without resetting
+     * to initial_state_. Returns the new live state (copy).
+     */
+    Eigen::VectorXd advance(double dt);
+
     const std::vector<std::string> &species_names() const { return species_ids_; }
     const std::vector<std::string> &parameter_ids() const { return parameter_ids_; }
     Eigen::VectorXd initial_state() const { return initial_state_; }
@@ -44,6 +53,7 @@ class StochasticModule {
     static Eigen::VectorXd make_timepoints(double start, double stop, double step);
     void set_simulation_settings(double start, double stop, double step);
     void step(int step_index);
+    void leap_once();
 
     void compute_reactions();
     void sample_poisson();
