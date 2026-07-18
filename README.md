@@ -1,6 +1,6 @@
 # stochmod
 
-SBML constrained tau-leap stochastic simulator.
+SBML stochastic simulator using a Tau Leap-like alorithm adapted from SPARCED model simulation.
 
 `stochmod` ingests SBML models in Python, generates per-model C propensity code, compiles it into a cached shared library, and runs simulation through a pybind11 core.
 
