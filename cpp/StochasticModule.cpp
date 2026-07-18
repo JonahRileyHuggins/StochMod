@@ -122,28 +122,71 @@ void StochasticModule::sample_poisson() {
 }
 
 void StochasticModule::constrain_tau(const Eigen::VectorXd &last_state) {
-    // Sparse equivalent of the dense column-wise min(|state * stoich_col|).
+    // Mirror SingleCell::constrainTau (SingleCell/src/StochasticModule.cpp):
+    //
+    //   tmp = |last_state ⊙ stoich.col(j)|
+    //   R_mi = min{ tmp_i : tmp_i > 0 }   (else leave realizations unchanged)
+    //   realizations(j) = min(realizations(j), R_mi)
+    //
+    // Sparse CSC equivalent of that dense column-wise product. Caps each
+    // reaction independently against copy number so a single channel cannot
+    // exhaust more molecules than exist.
+    for (int j = 0; j < n_reactions_; ++j) {
+        const int start = stoich_indptr_(j);
+        const int end = stoich_indptr_(j + 1);
+        double masked_min = inf_;
+        for (int k = start; k < end; ++k) {
+            const double tmp =
+                std::abs(last_state(stoich_indices_(k)) * stoich_data_(k));
+            if (tmp > 0.0 && tmp < masked_min) {
+                masked_min = tmp;
+            }
+        }
+        // SingleCell: R_mi = isfinite(masked_min) ? masked_min : realizations(j)
+        const double R_mi = std::isfinite(masked_min) ? masked_min : realizations_(j);
+        realizations_(j) = std::min(realizations_(j), R_mi);
+    }
+}
+
+void StochasticModule::constrain_tau_shared_reactants(const Eigen::VectorXd &last_state) {
+    // Extension beyond SingleCell's independent per-reaction cap: when several
+    // reactions consume the same species, each may still pass constrain_tau
+    // while their sum overdraws the pool. Reserve reactant copies sequentially
+    // so the joint firing vector is feasible.
+    Eigen::VectorXd available = last_state;
     for (int j = 0; j < n_reactions_; ++j) {
         if (realizations_(j) <= 0.0) {
             continue;
         }
         const int start = stoich_indptr_(j);
         const int end = stoich_indptr_(j + 1);
-        double masked_min = inf_;
+        double max_fire = realizations_(j);
         for (int k = start; k < end; ++k) {
-            const double tmp = std::abs(last_state(stoich_indices_(k)) * stoich_data_(k));
-            if (tmp > 0.0 && tmp < masked_min) {
-                masked_min = tmp;
+            const double nu = stoich_data_(k);
+            if (nu >= 0.0) {
+                continue; // products do not limit firings
             }
+            const int i = stoich_indices_(k);
+            max_fire = std::min(max_fire, available(i) / (-nu));
         }
-        if (std::isfinite(masked_min)) {
-            realizations_(j) = std::min(realizations_(j), masked_min);
+        max_fire = std::max(0.0, std::floor(max_fire + 1e-12));
+        realizations_(j) = max_fire;
+        for (int k = start; k < end; ++k) {
+            const double nu = stoich_data_(k);
+            if (nu >= 0.0) {
+                continue;
+            }
+            available(stoich_indices_(k)) -= (-nu) * max_fire;
+            if (available(stoich_indices_(k)) < 0.0) {
+                available(stoich_indices_(k)) = 0.0;
+            }
         }
     }
 }
 
 Eigen::VectorXd StochasticModule::compute_new_state(const Eigen::VectorXd &last_state) const {
     // Apply only fired reaction columns: O(nnz of fired columns), not O(n_species * n_reactions).
+    // Matches SingleCell::computeNewState (dense S * realizations, then round).
     Eigen::VectorXd new_state = last_state;
     for (int j = 0; j < n_reactions_; ++j) {
         const double firings = realizations_(j);
@@ -164,6 +207,9 @@ void StochasticModule::record_step_result(const Eigen::VectorXd &state_vector, i
 }
 
 void StochasticModule::leap_once() {
+    // SingleCell::step leap core (without nM↔molecule unit wrapping):
+    //   computeReactions → samplePoisson → computeNewState
+    //   if negative: constrainTau → computeNewState
     compute_reactions();
     sample_poisson();
 
@@ -172,8 +218,13 @@ void StochasticModule::leap_once() {
         constrain_tau(state_);
         new_state = compute_new_state(state_);
     }
-
-    state_ = new_state;
+    // Close the shared-reactant hole SingleCell's one-shot cap leaves open.
+    if (new_state.minCoeff() < 0.0) {
+        constrain_tau_shared_reactants(state_);
+        new_state = compute_new_state(state_);
+    }
+    // Final projection: never hand a negative count to the caller / hybrid.
+    state_ = new_state.cwiseMax(0.0);
 }
 
 void StochasticModule::step(int step_index) {

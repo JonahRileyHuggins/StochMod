@@ -57,7 +57,10 @@ class StochasticModule {
 
     void compute_reactions();
     void sample_poisson();
+    /** SingleCell-aligned per-reaction copy-number cap on realizations. */
     void constrain_tau(const Eigen::VectorXd &last_state);
+    /** Extra pass when multiple reactions share a reactant pool. */
+    void constrain_tau_shared_reactants(const Eigen::VectorXd &last_state);
     Eigen::VectorXd compute_new_state(const Eigen::VectorXd &last_state) const;
     void record_step_result(const Eigen::VectorXd &state_vector, int timepoint);
 
