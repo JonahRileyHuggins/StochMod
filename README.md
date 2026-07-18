@@ -1,26 +1,26 @@
 # stochmod
 
-SBML stochastic simulator using a Tau Leap-like alorithm adapted from SPARCED model simulation.
+Constrained tau-leap-like stochastic simulator for SBML models, adapted from SPARCED-style simulation.
 
-`stochmod` ingests SBML models in Python, generates per-model C propensity code, compiles it into a cached shared library, and runs simulation through a pybind11 core.
-
-## Requirements
-
-- Python 3.10+
-- A C compiler (`gcc`, `clang`, or MSVC `cl`) for **first-time model builds**
-- CMake 3.18+ (for installing the Python extension)
+`stochmod` ingests SBML in Python, generates per-model C propensity code, compiles it into a cached shared library, and runs simulation through a pybind11 core with sparse CSC stoichiometry.
 
 ## Install
 
 ```bash
-pip install .
+pip install stochmod
 ```
 
-For development:
+For development from a clone:
 
 ```bash
 pip install -e ".[dev]"
 ```
+
+### Requirements
+
+- Python 3.10+
+- A C compiler (`gcc`, `clang`, or MSVC `cl`) for **first-time model builds** (per-model codegen at runtime)
+- CMake 3.18+ only when building the Python extension from source (binary wheels from PyPI already include it)
 
 ## Quickstart
 
@@ -49,7 +49,7 @@ Compiled model libraries are stored under:
 - `$HOME/.cache/stochmod/<hash>/` (default)
 - or a custom cache root via `StochasticModule(sbml_path, cache_dir="/path/to/cache/root")`
 
-Each cache entry contains stoichiometry arrays, generated C sources, and `libmodel.so` / `libmodel.dll`.
+Each cache entry contains sparse stoichiometry arrays, generated C sources, and `libmodel.so` / `libmodel.dll` / `libmodel.dylib`.
 
 ## SBML support (v1)
 
@@ -63,7 +63,7 @@ Not supported in v1: events, assignment/rate rules, algebraic constraints.
 
 | Method / property | Description |
 |---|---|
-| `StochasticModule(sbml_path, cache_dir=None)` | Parse SBML, build/load cached model |
+| `StochasticModule(sbml_path, cache_dir=None, verbose=None)` | Parse SBML, build/load cached model |
 | `run(start, stop, step)` | Simulate; returns `[n_steps, n_species]` NumPy array |
 | `update(key, val)` | Update species, parameter, or compartment by SBML id |
 | `set_state(vector)` | Replace all species amounts |
@@ -78,3 +78,11 @@ Not supported in v1: events, assignment/rate rules, algebraic constraints.
 ```bash
 pytest
 ```
+
+## Publishing
+
+See [PUBLISHING.md](PUBLISHING.md) for PyPI release steps (wheels CI + Trusted Publishing).
+
+## License
+
+MIT — see [LICENSE.txt](LICENSE.txt).

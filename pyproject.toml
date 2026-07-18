@@ -5,11 +5,34 @@ build-backend = "scikit_build_core.build"
 [project]
 name = "stochmod"
 version = "0.1.0"
-description = "SBML constrained tau-leap stochastic simulator"
+description = "Constrained tau-leap-like stochastic simulator for SBML models"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
-authors = [{ name = "Jonah R. Huggins" }]
+authors = [{ name = "Jonah R. Huggins", email = "jonahrileyhuggins@gmail.com" }]
+keywords = [
+    "SBML",
+    "stochastic",
+    "tau-leap",
+    "systems-biology",
+    "simulation",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: C++",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Bio-Informatics",
+]
 dependencies = [
     "numpy>=1.24",
     "sympy>=1.12",
@@ -17,12 +40,37 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=7.0"]
+dev = ["pytest>=7.0", "build", "twine"]
+
+[project.urls]
+Homepage = "https://github.com/JonahRileyHuggins/StochMod"
+Repository = "https://github.com/JonahRileyHuggins/StochMod"
+Issues = "https://github.com/JonahRileyHuggins/StochMod/issues"
 
 [tool.scikit-build]
 cmake.version = ">=3.18"
 wheel.packages = ["stochmod"]
 build-dir = "build/{wheel_tag}"
+# pybind11 is provided by the build backend; do not ship the vendored tree.
+# Eigen headers under third_party/Eigen are required for the C++ extension.
+sdist.exclude = [
+    "third_party/pybind11/**",
+    "build/**",
+    "dist/**",
+    ".cursor/**",
+    "tests/data/GS-*.xml",
+]
+
+[tool.cibuildwheel]
+build = "cp310-* cp311-* cp312-* cp313-*"
+skip = "pp* *-musllinux_*"
+# Full pytest needs libsbml and model compile tooling; keep wheel CI to import smoke.
+test-requires = ["numpy"]
+test-command = "python -c \"from stochmod import StochasticModule; print(StochasticModule)\""
+environment = { CMAKE_BUILD_PARALLEL_LEVEL = "2" }
+
+[tool.cibuildwheel.macos]
+environment = { MACOSX_DEPLOYMENT_TARGET = "11.0", CMAKE_BUILD_PARALLEL_LEVEL = "2" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

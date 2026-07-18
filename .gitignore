@@ -1,5 +1,6 @@
 build/
 dist/
+wheelhouse/
 *.egg-info/
 __pycache__/
 .pytest_cache/
@@ -11,3 +12,6 @@ __pycache__/
 *.obj
 .cache/
 .cursor/
+.venv/
+.venv-smoke/
+venv/
