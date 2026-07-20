@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 from stochmod.codegen import CHUNK_MARKER, SHARD_BLOCK_CLOSE, SHARD_BLOCK_OPEN
@@ -24,9 +25,48 @@ LARGE_REACTION_THRESHOLD = 2000
 DEFAULT_SHARD_UNIT_BLOCKS = 8
 DEFAULT_COMPILE_JOBS = max(1, min(os.cpu_count() or 1, 8))
 
+_compile_counter = 0
+
 
 class CompileError(RuntimeError):
     pass
+
+
+def _temp_library_path(cache_dir: Path, final: Path) -> Path:
+    """Process-unique temp path in the same directory as ``final`` (for os.replace)."""
+    global _compile_counter
+    _compile_counter += 1
+    token = f"{os.getpid()}_{_compile_counter}_{time.time_ns()}"
+    return cache_dir / f"{final.stem}.{token}{final.suffix}"
+
+
+def _cleanup_temp_library(tmp: Path) -> None:
+    """Remove a temp shared library and MSVC sidecar artifacts if present."""
+    for path in (
+        tmp,
+        tmp.with_suffix(".lib"),
+        tmp.with_suffix(".exp"),
+        tmp.with_suffix(".obj"),
+        tmp.with_name(tmp.stem + ".obj"),
+    ):
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _publish_library(tmp: Path, final: Path) -> Path:
+    """Atomically install ``tmp`` as ``final`` via os.replace."""
+    if not tmp.exists():
+        raise CompileError(f"Expected temporary library was not created: {tmp}")
+    os.replace(tmp, final)
+    # MSVC may leave import lib / exp next to the temp DLL name.
+    for sidecar in (tmp.with_suffix(".lib"), tmp.with_suffix(".exp")):
+        try:
+            sidecar.unlink(missing_ok=True)
+        except OSError:
+            pass
+    return final
 
 
 def resolve_compile_opt_flag(
@@ -264,7 +304,7 @@ def _compile_sharded_unix(
         result = subprocess.run(link_cmd, cwd=work_dir, capture_output=True, text=True)
         if result.returncode != 0:
             raise CompileError(result.stderr or result.stdout)
-        shutil.move(str(work_dir / linked), out)
+        os.replace(work_dir / linked, out)
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
 
@@ -319,68 +359,51 @@ def compile_model_library(cache_dir: Path, n_reactions: int = 0) -> Path:
     chunked = CHUNK_MARKER in c_source[:512]
 
     if sys.platform == "win32":
-        out = cache_dir / "libmodel.dll"
-        opt_flag = resolve_compile_opt_flag(
-            n_reactions,
-            source_size,
-            is_msvc=True,
-            chunked=chunked,
-        )
-        logger.info(
-            "Compiling model library (%d bytes, %d reactions, chunked=%s, opt=%s)",
-            source_size,
-            n_reactions,
-            chunked,
-            opt_flag,
-        )
-        with timed_phase("C compilation (MSVC serial)", logger=logger):
-            _compile_with_msvc(cache_dir, src, out, opt_flag)
+        final = cache_dir / "libmodel.dll"
+        is_msvc = True
     elif sys.platform == "darwin":
-        out = cache_dir / "libmodel.dylib"
-        compiler = _find_unix_compiler()
-        compiler_name = _compiler_name(compiler)
-        opt_flag = resolve_compile_opt_flag(
-            n_reactions,
-            source_size,
-            is_msvc=False,
-            chunked=chunked,
-        )
-        logger.info(
-            "Compiling model library (%d bytes, %d reactions, chunked=%s, opt=%s)",
-            source_size,
-            n_reactions,
-            chunked,
-            opt_flag,
-        )
-        sharded = split_sharded_source(c_source) if chunked and compiler_name != "cl" else None
-        with timed_phase("C compilation", logger=logger):
-            if sharded is not None and len(sharded[1]) > 1:
-                _compile_sharded_unix(cache_dir, c_source, out, opt_flag, compiler)
-            else:
-                _compile_serial_unix(cache_dir, src, out, opt_flag, compiler)
+        final = cache_dir / "libmodel.dylib"
+        is_msvc = False
     else:
-        out = cache_dir / "libmodel.so"
-        compiler = _find_unix_compiler()
-        compiler_name = _compiler_name(compiler)
-        opt_flag = resolve_compile_opt_flag(
-            n_reactions,
-            source_size,
-            is_msvc=False,
-            chunked=chunked,
-        )
-        logger.info(
-            "Compiling model library (%d bytes, %d reactions, chunked=%s, opt=%s)",
-            source_size,
-            n_reactions,
-            chunked,
-            opt_flag,
-        )
-        sharded = split_sharded_source(c_source) if chunked and compiler_name != "cl" else None
-        with timed_phase("C compilation", logger=logger):
-            if sharded is not None and len(sharded[1]) > 1:
-                _compile_sharded_unix(cache_dir, c_source, out, opt_flag, compiler)
-            else:
-                _compile_serial_unix(cache_dir, src, out, opt_flag, compiler)
+        final = cache_dir / "libmodel.so"
+        is_msvc = False
+
+    opt_flag = resolve_compile_opt_flag(
+        n_reactions,
+        source_size,
+        is_msvc=is_msvc,
+        chunked=chunked,
+    )
+    logger.info(
+        "Compiling model library (%d bytes, %d reactions, chunked=%s, opt=%s)",
+        source_size,
+        n_reactions,
+        chunked,
+        opt_flag,
+    )
+
+    tmp = _temp_library_path(cache_dir, final)
+    try:
+        if is_msvc:
+            with timed_phase("C compilation (MSVC serial)", logger=logger):
+                _compile_with_msvc(cache_dir, src, tmp, opt_flag)
+        else:
+            compiler = _find_unix_compiler()
+            compiler_name = _compiler_name(compiler)
+            sharded = (
+                split_sharded_source(c_source)
+                if chunked and compiler_name != "cl"
+                else None
+            )
+            with timed_phase("C compilation", logger=logger):
+                if sharded is not None and len(sharded[1]) > 1:
+                    _compile_sharded_unix(cache_dir, c_source, tmp, opt_flag, compiler)
+                else:
+                    _compile_serial_unix(cache_dir, src, tmp, opt_flag, compiler)
+        out = _publish_library(tmp, final)
+    except Exception:
+        _cleanup_temp_library(tmp)
+        raise
 
     if not out.exists():
         raise CompileError(f"Expected output library was not created: {out}")

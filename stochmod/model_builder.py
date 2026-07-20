@@ -7,6 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
+from stochmod.build_lock import compile_lock
 from stochmod.cache import (
     cache_dir_for_sbml,
     is_cache_valid,
@@ -36,81 +37,89 @@ def build_model(
         logger.info("Using cached model artifacts: %s", cache_dir)
         return cache_dir
 
-    logger.info("Building model from %s", sbml_path.resolve())
-    logger.debug("Cache directory: %s", cache_dir)
+    # Exclusive lock so parallel workers (e.g. Benchtop cores) compile once.
+    with compile_lock(cache_dir):
+        if is_cache_valid(cache_dir):
+            logger.info("Using cached model artifacts: %s", cache_dir)
+            return cache_dir
 
-    with timed_phase("SBML parse", logger=logger):
-        spec = parse_sbml(sbml_path)
+        logger.info("Building model from %s", sbml_path.resolve())
+        logger.debug("Cache directory: %s", cache_dir)
 
-    logger.info(
-        "Parsed model: %d species, %d reactions, %d parameters, %d compartments",
-        len(spec.species_ids),
-        len(spec.reaction_ids),
-        len(spec.parameter_ids),
-        len(spec.compartment_ids),
-    )
-    logger.info(
-        "Sparse stoichiometry: shape=%s nnz=%d (%.4f%% dense)",
-        spec.stoich_matrix.shape,
-        spec.stoich_matrix.nnz,
-        100.0
-        * spec.stoich_matrix.nnz
-        / max(1, spec.stoich_matrix.shape[0] * spec.stoich_matrix.shape[1]),
-    )
+        with timed_phase("SBML parse", logger=logger):
+            spec = parse_sbml(sbml_path)
 
-    with timed_phase("Compartment normalization", logger=logger):
-        spec.propensity_exprs = normalize_model_propensities(spec, spec.reaction_contexts)
+        logger.info(
+            "Parsed model: %d species, %d reactions, %d parameters, %d compartments",
+            len(spec.species_ids),
+            len(spec.reaction_ids),
+            len(spec.parameter_ids),
+            len(spec.compartment_ids),
+        )
+        logger.info(
+            "Sparse stoichiometry: shape=%s nnz=%d (%.4f%% dense)",
+            spec.stoich_matrix.shape,
+            spec.stoich_matrix.nnz,
+            100.0
+            * spec.stoich_matrix.nnz
+            / max(1, spec.stoich_matrix.shape[0] * spec.stoich_matrix.shape[1]),
+        )
 
-    cache_dir.mkdir(parents=True, exist_ok=True)
+        with timed_phase("Compartment normalization", logger=logger):
+            spec.propensity_exprs = normalize_model_propensities(
+                spec, spec.reaction_contexts
+            )
 
-    with timed_phase("Array serialization", logger=logger):
-        np.save(cache_dir / "stoich_data.npy", spec.stoich_matrix.data)
-        np.save(cache_dir / "stoich_indices.npy", spec.stoich_matrix.indices)
-        np.save(cache_dir / "stoich_indptr.npy", spec.stoich_matrix.indptr)
-        np.save(cache_dir / "initial_state.npy", spec.species_init)
-        np.save(cache_dir / "parameter_values.npy", spec.parameter_values)
-        np.save(cache_dir / "compartment_sizes.npy", spec.compartment_sizes)
+        cache_dir.mkdir(parents=True, exist_ok=True)
 
-    with timed_phase("C code generation", logger=logger):
-        codegen_meta = write_generated_sources(cache_dir, spec)
+        with timed_phase("Array serialization", logger=logger):
+            np.save(cache_dir / "stoich_data.npy", spec.stoich_matrix.data)
+            np.save(cache_dir / "stoich_indices.npy", spec.stoich_matrix.indices)
+            np.save(cache_dir / "stoich_indptr.npy", spec.stoich_matrix.indptr)
+            np.save(cache_dir / "initial_state.npy", spec.species_init)
+            np.save(cache_dir / "parameter_values.npy", spec.parameter_values)
+            np.save(cache_dir / "compartment_sizes.npy", spec.compartment_sizes)
 
-    n_reactions = len(spec.reaction_ids)
-    source_size = int(codegen_meta["source_bytes"])
-    compile_opt = resolve_compile_opt_flag(
-        n_reactions,
-        source_size,
-        is_msvc=(os.name == "nt"),
-        chunked=bool(codegen_meta.get("chunked")),
-    )
+        with timed_phase("C code generation", logger=logger):
+            codegen_meta = write_generated_sources(cache_dir, spec)
 
-    with timed_phase("Model library compile", logger=logger):
-        compile_model_library(cache_dir, n_reactions=n_reactions)
+        n_reactions = len(spec.reaction_ids)
+        source_size = int(codegen_meta["source_bytes"])
+        compile_opt = resolve_compile_opt_flag(
+            n_reactions,
+            source_size,
+            is_msvc=(os.name == "nt"),
+            chunked=bool(codegen_meta.get("chunked")),
+        )
 
-    manifest = {
-        "sbml_path": str(sbml_path.resolve()),
-        "species_ids": spec.species_ids,
-        "parameter_ids": spec.parameter_ids,
-        "compartment_ids": spec.compartment_ids,
-        "reaction_ids": spec.reaction_ids,
-        "n_species": len(spec.species_ids),
-        "n_reactions": len(spec.reaction_ids),
-        "n_parameters": len(spec.parameter_ids),
-        "n_compartments": len(spec.compartment_ids),
-        "symbol_map": spec.symbol_map,
-        "propensity_exprs": spec.propensity_exprs,
-        "compile_opt": compile_opt,
-        "generated_source_bytes": source_size,
-        "codegen_chunked": codegen_meta.get("chunked", False),
-        "codegen_chunk_size": codegen_meta.get("chunk_size"),
-        "codegen_n_blocks": codegen_meta.get("n_blocks", 0),
-        "codegen_backend": codegen_meta.get("codegen_backend"),
-        "stoich_format": "csc",
-        "stoich_nnz": spec.stoich_matrix.nnz,
-        "stoich_shape": list(spec.stoich_matrix.shape),
-    }
-    write_manifest(cache_dir, manifest)
-    logger.info("Model build complete: %s", cache_dir)
-    return cache_dir
+        with timed_phase("Model library compile", logger=logger):
+            compile_model_library(cache_dir, n_reactions=n_reactions)
+
+        manifest = {
+            "sbml_path": str(sbml_path.resolve()),
+            "species_ids": spec.species_ids,
+            "parameter_ids": spec.parameter_ids,
+            "compartment_ids": spec.compartment_ids,
+            "reaction_ids": spec.reaction_ids,
+            "n_species": len(spec.species_ids),
+            "n_reactions": len(spec.reaction_ids),
+            "n_parameters": len(spec.parameter_ids),
+            "n_compartments": len(spec.compartment_ids),
+            "symbol_map": spec.symbol_map,
+            "propensity_exprs": spec.propensity_exprs,
+            "compile_opt": compile_opt,
+            "generated_source_bytes": source_size,
+            "codegen_chunked": codegen_meta.get("chunked", False),
+            "codegen_chunk_size": codegen_meta.get("chunk_size"),
+            "codegen_n_blocks": codegen_meta.get("n_blocks", 0),
+            "codegen_backend": codegen_meta.get("codegen_backend"),
+            "stoich_format": "csc",
+            "stoich_nnz": spec.stoich_matrix.nnz,
+            "stoich_shape": list(spec.stoich_matrix.shape),
+        }
+        write_manifest(cache_dir, manifest)
+        logger.info("Model build complete: %s", cache_dir)
+        return cache_dir
 
 
 def load_arrays(
